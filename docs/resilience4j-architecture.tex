@@ -1,0 +1,309 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{hyperref}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{xcolor}
+
+\title{Resilience Patterns in Spring Boot\\\large Circuit Breaker and Bulkhead Implementation Report}
+\author{Project Technical Documentation}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\newpage
+
+\section{Project Overview}
+This project demonstrates production-grade resilience patterns in a Spring Boot 3 service that calls a downstream product API through both synchronous (Feign) and reactive (WebClient) clients.
+
+\subsection{Objectives}
+\begin{itemize}[leftmargin=1.2em]
+  \item Implement and validate the \textbf{Circuit Breaker} pattern to prevent cascading failures.
+  \item Implement and validate \textbf{Bulkhead} isolation for both synchronous and asynchronous workloads.
+  \item Provide deterministic fallback behavior and clear observability via logs and Actuator endpoints.
+  \item Ensure maintainability through clean layering and integration tests.
+\end{itemize}
+
+\subsection{Scope}
+The implementation covers:
+\begin{itemize}[leftmargin=1.2em]
+  \item Controller, service, client, mock downstream, and event logging components.
+  \item Configuration-driven resilience settings via \texttt{application.yml}.
+  \item End-to-end integration tests for failure and concurrency scenarios.
+\end{itemize}
+
+\section{Architecture Explanation}
+
+\subsection{High-Level Architecture}
+\begin{itemize}[leftmargin=1.2em]
+  \item \textbf{API Layer}: Exposes product endpoints and circuit-breaker diagnostics.
+  \item \textbf{Service Layer}: Applies resilience annotations and fallback logic.
+  \item \textbf{Client Layer}: Uses OpenFeign (sync) and WebClient (reactive) for downstream calls.
+  \item \textbf{Embedded Mock Downstream}: Simulates healthy, flaky, failing, and slow modes.
+  \item \textbf{Observability Layer}: Actuator + Resilience4j event listeners and metrics.
+\end{itemize}
+
+\subsection{Design Decisions}
+\begin{itemize}[leftmargin=1.2em]
+  \item Resilience annotations are kept in the service layer to protect all service consumers.
+  \item Mock downstream API is isolated under \texttt{/mock-api} to avoid endpoint collisions with public APIs.
+  \item Fallback responses are represented explicitly in the DTO (\texttt{fromCache}, \texttt{degradedReason}).
+  \item Circuit-breaker metrics count fallback results as failures through a custom result predicate for deterministic state transitions.
+\end{itemize}
+
+\subsection{Architecture Diagram}
+\begin{figure}[h]
+    \centering
+    \fbox{\parbox{0.90\textwidth}{\centering PlantUML source: docs/diagrams/plantuml/architecture/architecture-diagram.puml \\ System architecture and component interaction}}
+    \caption{System architecture and component interaction}
+    \label{fig:architecture}
+\end{figure}
+
+\section{Design Pattern Theory}
+
+\subsection{Circuit Breaker}
+Circuit Breaker monitors call outcomes and transitions through state machine phases:
+\texttt{CLOSED \textrightarrow OPEN \textrightarrow HALF\_OPEN \textrightarrow CLOSED}.
+
+\paragraph{Why it matters}
+When downstream errors surge, the breaker opens and rejects subsequent calls quickly, reducing load and preventing thread/resource exhaustion.
+
+\subsection{Bulkhead}
+Bulkhead isolates resource consumption boundaries.
+
+\begin{itemize}[leftmargin=1.2em]
+  \item \textbf{Semaphore Bulkhead}: Caps concurrent synchronous calls.
+  \item \textbf{Thread-Pool Bulkhead}: Uses bounded threads/queue for async workloads.
+\end{itemize}
+
+\paragraph{Why both are required}
+Circuit Breaker protects against downstream \emph{quality degradation}, while Bulkhead protects against \emph{capacity saturation}. These risks are orthogonal and both must be addressed.
+
+\section{Implementation Details}
+
+\subsection{Circuit Breaker Configuration}
+\begin{itemize}[leftmargin=1.2em]
+  \item Count-based sliding window.
+  \item Failure threshold and minimum calls configured in \texttt{application.yml}.
+  \item Automatic OPEN to HALF\_OPEN transition enabled.
+  \item Custom \texttt{record-result-predicate} marks degraded fallback responses as failures.
+\end{itemize}
+
+\subsection{Bulkhead Configuration}
+\begin{itemize}[leftmargin=1.2em]
+  \item Semaphore bulkhead limits concurrent sync calls for product lookup.
+  \item Thread-pool bulkhead isolates async list retrieval under bounded pool and queue.
+\end{itemize}
+
+\subsection{Fallback Strategy}
+Fallback methods return structurally valid responses with explicit degradation markers:
+\begin{itemize}[leftmargin=1.2em]
+  \item \texttt{fromCache=true}
+  \item \texttt{degradedReason=<human-readable cause>}
+\end{itemize}
+This makes degradation transparent for clients and test assertions.
+
+\subsection{Resilience Event Logging}
+Dedicated listeners log state transitions and rejection events for both circuit breakers and bulkheads, enabling operational diagnostics without external tools.
+
+\subsection{Observed Behavior in Production}
+
+This section documents real operational logs from live system testing, demonstrating both circuit breaker and bulkhead patterns functioning as designed.
+
+\subsubsection{Healthy Request Baseline}
+\begin{figure}[h]
+    \centering
+    \fbox{\parbox{0.90\textwidth}{\centering PlantUML source: docs/diagrams/plantuml/sequence/01-healthy-product-request.puml \\ Client request flows through open circuit and available bulkhead capacity}}
+    \caption{Happy path: successful request through all layers}
+    \label{fig:seq-healthy}
+\end{figure}
+
+\subsubsection{Circuit Breaker State Transitions}
+
+When the downstream mock service is switched to \texttt{failing} mode, concurrent requests trigger bulkhead rejections. The custom result predicate records these rejections as failures, causing the circuit breaker to open after reaching the failure rate threshold:
+
+\begin{verbatim}
+09:57:41.468 [http-nio-8080-exec-11] WARN  
+  [BH-SEM:productServiceSemaphore] REJECTED max concurrent calls reached
+09:57:41.468 [http-nio-8080-exec-11] WARN  
+  [CB:productService] Call failed after 12ms cause: 
+  ResultRecordedAsFailureException
+09:57:41.571 [http-nio-8080-exec-2] WARN  
+  [CB:productService] Failure rate threshold exceeded: 100.0%
+09:57:41.578 [http-nio-8080-exec-2] WARN  
+  Circuit Breaker [productService] STATE CHANGE
+  CLOSED → OPEN
+\end{verbatim}
+
+Once the circuit is open, all subsequent calls are rejected immediately without reaching the downstream:
+
+\begin{verbatim}
+09:57:41.761 [http-nio-8080-exec-9] WARN  
+  [CB:productService] Call REJECTED circuit is OPEN
+09:57:41.761 [http-nio-8080-exec-9] WARN  
+  Circuit OPEN for productService returning cached fallback for product [id=1]
+\end{verbatim}
+
+After the configured wait duration (30 seconds), the circuit automatically transitions to \texttt{HALF\_OPEN} to allow probe calls:
+
+\begin{verbatim}
+09:58:11.583 [CircuitBreakerAutoTransitionThread] WARN  
+  Circuit Breaker [productService] STATE CHANGE
+  OPEN → HALF_OPEN
+\end{verbatim}
+
+\begin{figure}[h]
+    \centering
+    \fbox{\parbox{0.90\textwidth}{\centering PlantUML source: docs/diagrams/plantuml/sequence/02-circuit-breaker-open-fallback.puml \\ Requests fail against downstream, circuit transitions to OPEN}}
+    \caption{Circuit breaker opens and rejects subsequent calls}
+    \label{fig:seq-cb-open}
+\end{figure}
+
+\subsubsection{Circuit Breaker Recovery}
+\begin{figure}[h]
+    \centering
+    \fbox{\parbox{0.90\textwidth}{\centering PlantUML source: docs/diagrams/plantuml/sequence/03-circuit-breaker-recovery.puml \\ HALF\_OPEN probe succeeds, circuit transitions back to CLOSED}}
+    \caption{Circuit breaker recovers after downstream becomes healthy}
+    \label{fig:seq-cb-recovery}
+\end{figure}
+
+\subsubsection{Bulkhead Rejection Under Concurrency}
+
+When 15 concurrent requests are made against the semaphore bulkhead (configured max 10), the 11th+ requests are rejected immediately:
+
+\begin{verbatim}
+09:57:41.388-441 [http-nio-8080-exec-1..10] DEBUG  
+  [BH-SEM:productServiceSemaphore] Permit granted
+  
+09:57:41.456 [http-nio-8080-exec-11] WARN  
+  [BH-SEM:productServiceSemaphore] REJECTED max concurrent calls reached
+09:57:41.456 [http-nio-8080-exec-11] WARN  
+  Bulkhead full for productServiceSemaphore shedding request for [id=1]
+\end{verbatim}
+
+Each rejection is recorded as a failure for the circuit breaker, ensuring that bulkhead saturation also contributes to opening the breaker:
+
+\begin{verbatim}
+09:57:41.468 [http-nio-8080-exec-11] DEBUG  
+  CircuitBreaker 'productService' recorded a result type 
+  'class com.example.resilience.dto.ProductResponse' as failure:
+  ProductResponse[id=1, name=Cached Product #1, category=UNKNOWN, 
+  price=0.0, fromCache=true, 
+  degradedReason=Service busy try again shortly (bulkhead full)]
+\end{verbatim}
+
+\begin{figure}[h]
+    \centering
+    \fbox{\parbox{0.90\textwidth}{\centering PlantUML source: docs/diagrams/plantuml/sequence/04-semaphore-bulkhead-saturation.puml \\ Concurrent requests exceed semaphore permit limit, rejections cascade to circuit breaker}}
+    \caption{Semaphore bulkhead saturation and load shedding}
+    \label{fig:seq-bulkhead-sem}
+\end{figure}
+
+\subsubsection{Fallback Response Structure}
+
+When either the circuit breaker is open or the bulkhead is full, the service returns a structured fallback response with explicit degradation markers:
+
+\begin{verbatim}
+{
+  "id": 1,
+  "name": "Cached Product #1",
+  "category": "UNKNOWN",
+  "price": 0.0,
+  "fromCache": true,
+  "degradedReason": "Circuit breaker OPEN downstream unavailable"
+}
+\end{verbatim}
+
+This allows clients to distinguish normal responses (\texttt{fromCache=false}) from degraded fallbacks (\texttt{fromCache=true}), enabling informed retry or fallback strategies.
+
+\section{Testing Strategy}
+
+\subsection{Approach}
+Integration tests are executed with Spring Boot test context and WireMock downstream simulation.
+
+\subsection{Test Coverage}
+\begin{longtable}{p{0.24\textwidth}p{0.68\textwidth}}
+\toprule
+\textbf{Test Area} & \textbf{What is validated} \\
+\midrule
+Circuit Breaker lifecycle & CLOSED stability, OPEN transition after failures, call rejection while OPEN, HALF\_OPEN recovery, HALF\_OPEN re-open on probe failures \\
+Semaphore Bulkhead & Rejection/load shedding when concurrent requests exceed permit limits \\
+Thread-Pool Bulkhead & Isolation and overflow rejection when pool + queue capacity is exceeded \\
+\bottomrule
+\end{longtable}
+
+\subsubsection{Thread-Pool Bulkhead Under Stress}
+\begin{figure}[h]
+    \centering
+    \fbox{\parbox{0.90\textwidth}{\centering PlantUML source: docs/diagrams/plantuml/sequence/05-threadpool-bulkhead-saturation.puml \\ Async batch requests exceed thread-pool capacity, queue fills, overflow rejected}}
+    \caption{Thread-pool bulkhead saturation and async task rejection}
+    \label{fig:seq-bulkhead-tp}
+\end{figure}
+
+\subsubsection{Mock Mode Switching and Testing}
+\begin{figure}[h]
+    \centering
+    \fbox{\parbox{0.90\textwidth}{\centering PlantUML source: docs/diagrams/plantuml/sequence/06-mock-mode-switching.puml \\ Control endpoints switch mock downstream modes for pattern validation}}
+    \caption{Test harness: mock downstream mode switching}
+    \label{fig:seq-mock-modes}
+\end{figure}
+
+\subsection{Test Execution}
+\begin{verbatim}
+mvn test
+\end{verbatim}
+
+Expected result:
+\begin{itemize}[leftmargin=1.2em]
+  \item All integration tests pass.
+  \item Failures and saturation scenarios produce deterministic degraded responses.
+\end{itemize}
+
+\subsection{Integration Test Results}
+
+All integration tests pass successfully, validating the complete lifecycle of both patterns:
+
+\begin{verbatim}
+[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 7.188 s 
+-- in com.example.resilience.CircuitBreakerIntegrationTest
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+\end{verbatim}
+
+Test coverage includes:
+
+\begin{itemize}[leftmargin=1.2em]
+  \item \textbf{Circuit Breaker Lifecycle}: CLOSED stability, OPEN transition, HALF\_OPEN probing, recovery conditions
+  \item \textbf{Semaphore Bulkhead}: Load shedding when concurrent calls exceed permits, rejection event logging
+  \item \textbf{Thread-Pool Bulkhead}: Task submission, queue saturation, overflow rejection
+  \item \textbf{Custom Failure Predicate}: Fallback responses correctly marked as failures, contributing to breaker state transitions
+\end{itemize}
+
+\section{Conclusion}
+The project delivers a robust resilience architecture combining Circuit Breaker and Bulkhead patterns with clear operational visibility and deterministic fallback behavior.
+
+Key outcomes:
+\begin{itemize}[leftmargin=1.2em]
+  \item Downstream faults no longer propagate uncontrollably.
+  \item Resource exhaustion is isolated by bounded concurrency controls.
+  \item Recovery behavior is predictable and verifiable through automated tests.
+  \item Documentation and demo procedures support maintainability and onboarding.
+\end{itemize}
+
+\section*{Appendix: Operational Endpoints}
+\begin{itemize}[leftmargin=1.2em]
+  \item \texttt{GET /api/circuit-breaker/status}
+  \item \texttt{GET /actuator/circuitbreakers}
+  \item \texttt{GET /actuator/circuitbreakerevents}
+  \item \texttt{GET /actuator/bulkheads}
+  \item \texttt{GET /actuator/metrics}
+  \item \texttt{POST /mock-api/mock/downstream/mode?mode=...}
+\end{itemize}
+
+\end{document}

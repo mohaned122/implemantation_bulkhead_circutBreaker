@@ -1,0 +1,160 @@
+PS C:\Users\user\Desktop\University-project\architecture-done\Project\resilience4j-demo> powershell -ExecutionPolicy Bypass -File .\demo.ps1
+>> Waiting for app to start...
+OK App is up!
+
+==========================================
+  PHASE 1: Healthy baseline (mock in healthy mode)
+==========================================
+>> Sending 5 successful requests...
+OK   id=1 name=Cached Product #1 fromCache=True
+OK   id=2 name=Cached Product #2 fromCache=True
+OK   id=3 name=Cached Product #3 fromCache=True
+OK   id=4 name=Cached Product #4 fromCache=True
+OK   id=5 name=Cached Product #5 fromCache=True
+
+CB State: OPEN
+
+==========================================
+  PHASE 2: Simulate 100% failures - circuit will OPEN
+==========================================
+>> Sending 10 requests into a broken downstream...
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+
+CB State: OPEN
+OK Circuit is OPEN - downstream shielded from further calls
+
+==========================================
+  PHASE 3: CB is OPEN - downstream receives ZERO calls
+==========================================
+>> Sending 3 more requests (should all be instant fallbacks)...
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+    fromCache=True reason=Circuit breaker OPEN â downstream unavailable
+OK No HTTP traffic reached the downstream service
+
+==========================================
+  PHASE 4: Force HALF_OPEN - restore downstream - probe calls
+==========================================
+>> Sending 3 probe requests (permitted-calls-in-half-open = 3)...
+    fromCache=True name=Cached Product #1
+    fromCache=True name=Cached Product #2
+    fromCache=True name=Cached Product #3
+
+CB State: OPEN
+State: OPEN
+
+==========================================
+  PHASE 5: Bulkhead - fire 15 concurrent requests (max=10)
+==========================================
+>> Firing 15 concurrent requests to a slow downstream (bulkhead max-concurrent=10)...
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+    fromCache=True
+
+OK Check app logs for [BH-SEM:productServiceSemaphore] REJECTED messages
+
+==========================================
+  PHASE 6: Actuator metrics snapshot
+==========================================
+
+>> Circuit Breaker status:
+{
+    "productServiceWebClient":  {
+                                    "slowCallRate":  "-1.0%",
+                                    "failureRate":  "-1.0%",
+                                    "failedCalls":  0,
+                                    "notPermittedCalls":  0,
+                                    "successfulCalls":  0,
+                                    "state":  "CLOSED",
+                                    "bufferedCalls":  0
+                                },
+    "productService":  {
+                           "slowCallRate":  "-1.0%",
+                           "failureRate":  "-1.0%",
+                           "failedCalls":  0,
+                           "notPermittedCalls":  0,
+                           "successfulCalls":  0,
+                           "state":  "CLOSED",
+                           "bufferedCalls":  0
+                       }
+}
+
+>> Actuator health (CB components):
+{
+    "status":  "UP",
+    "details":  {
+                    "productServiceWebClient":  {
+                                                    "status":  "UP",
+                                                    "details":  {
+                                                                    "failureRate":  "-1.0%",
+                                                                    "failureRateThreshold":  "40.0%",
+                                                                    "slowCallRate":  "-1.0%",
+                                                                    "slowCallRateThreshold":  "80.0%",
+                                                                    "bufferedCalls":  0,
+                                                                    "slowCalls":  0,
+                                                                    "slowFailedCalls":  0,
+                                                                    "failedCalls":  0,
+                                                                    "notPermittedCalls":  0,
+                                                                    "state":  "CLOSED"
+                                                                }
+                                                },
+                    "productService":  {
+                                           "status":  "UP",
+                                           "details":  {
+                                                           "failureRate":  "-1.0%",
+                                                           "failureRateThreshold":  "50.0%",
+                                                           "slowCallRate":  "-1.0%",
+                                                           "slowCallRateThreshold":  "80.0%",
+                                                           "bufferedCalls":  0,
+                                                           "slowCalls":  0,
+                                                           "slowFailedCalls":  0,
+                                                           "failedCalls":  0,
+                                                           "notPermittedCalls":  0,
+                                                           "state":  "CLOSED"
+                                                       }
+                                       }
+                }
+}
+
+>> Key Prometheus metrics (check /actuator/prometheus for full list):
+  resilience4j_circuitbreaker_calls_seconds_count
+  resilience4j_circuitbreaker_state
+  resilience4j_bulkhead_available_concurrent_calls
+  resilience4j_bulkhead_thread_pool_size
+
+==========================================
+  DEMO COMPLETE
+==========================================
+OK All patterns demonstrated. See README.md for production tuning guide.
+
+Useful endpoints:
+  GET  http://localhost:8080/api/products/{id}          - sync (CB + SemBulkhead)
+  GET  http://localhost:8080/api/products/{id}/reactive - reactive (CB + SemBulkhead)
+  GET  http://localhost:8080/api/products               - async batch (CB + TP Bulkhead)
+  GET  http://localhost:8080/api/circuit-breaker/status - CB state snapshot
+  POST http://localhost:8080/mock-api/mock/downstream/mode?mode= - switch mock: healthy|failing|flaky|slow
+  GET  http://localhost:8080/actuator/circuitbreakers   - R4j actuator
+  GET  http://localhost:8080/actuator/prometheus        - Prometheus scrape
+
+PS C:\Users\user\Desktop\University-project\architecture-done\Project\resilience4j-demo> 

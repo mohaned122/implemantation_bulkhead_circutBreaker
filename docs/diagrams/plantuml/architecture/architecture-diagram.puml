@@ -1,0 +1,41 @@
+@startuml
+title Resilience4j Demo - Architecture Diagram
+
+skinparam componentStyle rectangle
+skinparam shadowing false
+
+actor "User" as user
+component "ProductController\n/api/*" as controller
+component "ProductService\nResilience4j annotations" as service
+component "Feign Client\nProductServiceClient" as feign
+component "WebClient\nReactive path" as webclient
+component "MockDownstreamController\n/mock-api/*" as mock
+component "CircuitBreakerEventLogger" as cbLogger
+component "BulkheadEventLogger" as bhLogger
+component "Actuator / Metrics" as actuator
+
+user --> controller
+controller --> service
+service --> feign
+service --> webclient
+feign --> mock : GET /api/products/{id}
+feign --> mock : GET /api/products
+webclient --> mock : GET /api/products/{id}
+
+service --> cbLogger : state transitions / call results
+service --> bhLogger : permit / queue / rejection events
+service --> actuator : health / circuitbreakers / bulkheads / metrics
+
+mock --> controller : healthy / failing / flaky / slow responses
+controller --> user : 200 or 206 fallback response
+
+note right of service
+  Circuit Breaker protects downstream quality.
+  Bulkheads protect concurrency capacity.
+end note
+
+note bottom of mock
+  Embedded downstream simulation keeps the demo standalone.
+end note
+
+@enduml

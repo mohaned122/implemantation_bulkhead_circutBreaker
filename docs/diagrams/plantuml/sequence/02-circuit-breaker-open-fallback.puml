@@ -1,0 +1,21 @@
+@startuml
+title Circuit Breaker Open Fallback
+
+actor User
+participant ProductController
+participant ProductService
+participant CircuitBreaker
+
+User -> ProductController : GET /api/products/1
+ProductController -> ProductService : getProduct(1)
+ProductService -> CircuitBreaker : check state
+CircuitBreaker --> ProductService : OPEN (reject call)
+ProductService --> ProductController : fallback ProductResponse(fromCache=true)
+ProductController --> User : 206 Partial Content
+
+note right of CircuitBreaker
+  When the breaker opens, the call is rejected
+  before the downstream client is invoked.
+end note
+
+@enduml

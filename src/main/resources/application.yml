@@ -1,0 +1,114 @@
+server:
+  port: 8080
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Mock downstream - loops Feign calls back to THIS app (port 8080).
+#  Set mock.downstream.enabled=false and clients.product-service.url to a real
+#  host when deploying against an actual Product Service.
+# ─────────────────────────────────────────────────────────────────────────────
+mock:
+  downstream:
+    enabled: true
+
+clients:
+  product-service:
+    url: http://localhost:8080/mock-api   # points to isolated mock path when enabled
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Feign timeouts — always set these; without them a slow call holds a thread forever
+# ─────────────────────────────────────────────────────────────────────────────
+feign:
+  client:
+    config:
+      product-service:
+        connect-timeout: 2000
+        read-timeout:    5000
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Actuator
+# ─────────────────────────────────────────────────────────────────────────────
+management:
+  endpoints:
+    web:
+      exposure:
+        include: >
+          health,info,metrics,prometheus,
+          circuitbreakers,circuitbreakerevents,
+          bulkheads,bulkheadevents
+  endpoint:
+    health:
+      show-details: always
+  health:
+    circuitbreakers:
+      enabled: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Resilience4j
+# ─────────────────────────────────────────────────────────────────────────────
+resilience4j:
+
+  # ── Circuit Breaker ─────────────────────────────────────────────────────────
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type:                              COUNT_BASED
+        sliding-window-size:                              10
+        minimum-number-of-calls:                          5
+        failure-rate-threshold:                           50
+        slow-call-rate-threshold:                         80
+        slow-call-duration-threshold:                     3s
+        wait-duration-in-open-state:                      30s
+        permitted-number-of-calls-in-half-open-state:     3
+        automatic-transition-from-open-to-half-open-enabled: true
+        record-exceptions:
+          - java.lang.Exception
+        ignore-exceptions:
+          - java.lang.IllegalArgumentException
+        record-result-predicate: com.example.resilience.predicate.FallbackResultFailurePredicate
+        register-health-indicator: true
+    instances:
+      productService:
+        base-config: default
+      productServiceWebClient:
+        base-config: default
+        sliding-window-size:         5
+        failure-rate-threshold:      40
+        wait-duration-in-open-state: 15s
+        permitted-number-of-calls-in-half-open-state: 2
+
+  # ── Semaphore Bulkhead ──────────────────────────────────────────────────────
+  bulkhead:
+    configs:
+      default:
+        max-concurrent-calls: 20
+        max-wait-duration:    0
+    instances:
+      productServiceSemaphore:
+        max-concurrent-calls: 10
+        max-wait-duration:    10ms
+
+  # ── ThreadPool Bulkhead ─────────────────────────────────────────────────────
+  thread-pool-bulkhead:
+    configs:
+      default:
+        core-thread-pool-size: 5
+        max-thread-pool-size:  10
+        queue-capacity:        20
+        keep-alive-duration:   20ms
+    instances:
+      productServiceThreadPool:
+        core-thread-pool-size: 3
+        max-thread-pool-size:  7
+        queue-capacity:        15
+        keep-alive-duration:   20ms
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Logging
+# ─────────────────────────────────────────────────────────────────────────────
+logging:
+  level:
+    com.example.resilience:             DEBUG
+    io.github.resilience4j:             DEBUG
+    org.springframework.cloud.openfeign: DEBUG
+  pattern:
+    console: "%d{HH:mm:ss.SSS} [%thread] %-5level %-40logger{40} - %msg%n"

@@ -1,0 +1,40 @@
+@startuml
+title Semaphore Bulkhead Saturation
+
+actor User1
+actor User2
+actor User3
+participant ProductController
+participant ProductService
+participant SemaphoreBulkhead
+participant MockDownstreamController
+
+par Request 1
+  User1 -> ProductController : GET /api/products/1
+  ProductController -> ProductService : getProduct(1)
+  ProductService -> SemaphoreBulkhead : acquire permit
+  SemaphoreBulkhead --> ProductService : permit granted
+  ProductService -> MockDownstreamController : GET /api/products/1
+end
+
+par Request 2
+  User2 -> ProductController : GET /api/products/1
+  ProductController -> ProductService : getProduct(1)
+  ProductService -> SemaphoreBulkhead : acquire permit
+  SemaphoreBulkhead --> ProductService : permit granted
+end
+
+par Request 3
+  User3 -> ProductController : GET /api/products/1
+  ProductController -> ProductService : getProduct(1)
+  ProductService -> SemaphoreBulkhead : acquire permit
+  SemaphoreBulkhead --> ProductService : BulkheadFullException
+  ProductService --> ProductController : fallback ProductResponse(fromCache=true)
+  ProductController --> User3 : 206 Partial Content
+end
+
+MockDownstreamController --> ProductService : 200 ProductResponse
+ProductService --> ProductController : ProductResponse
+ProductController --> User1 : 200 OK
+
+@enduml

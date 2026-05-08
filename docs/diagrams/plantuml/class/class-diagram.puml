@@ -1,0 +1,59 @@
+@startuml
+title Resilience4j Demo - Class Diagram
+
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+
+package "controller" {
+  class ProductController <<REST Controller>>
+}
+
+package "service" {
+  class ProductService <<Service>>
+}
+
+package "client" {
+  interface ProductServiceClient <<FeignClient>>
+}
+
+package "mock" {
+  class MockDownstreamController <<REST Controller>>
+}
+
+package "config" {
+  class WebClientConfig <<Configuration>>
+}
+
+package "dto" {
+  class ProductResponse <<record>>
+}
+
+package "event" {
+  class CircuitBreakerEventLogger <<Component>>
+  class BulkheadEventLogger <<Component>>
+}
+
+package "predicate" {
+  class FallbackResultFailurePredicate <<Predicate>>
+}
+
+ProductController --> ProductService
+ProductController --> CircuitBreakerRegistry
+ProductService --> ProductServiceClient
+ProductService --> WebClient
+ProductService --> ProductResponse
+ProductService --> FallbackResultFailurePredicate
+ProductServiceClient --> ProductResponse
+MockDownstreamController --> ProductResponse
+WebClientConfig --> WebClient
+CircuitBreakerEventLogger --> CircuitBreakerRegistry
+BulkheadEventLogger --> BulkheadRegistry
+BulkheadEventLogger --> ThreadPoolBulkheadRegistry
+FallbackResultFailurePredicate ..> ProductResponse
+
+note bottom of ProductService
+  Applies Circuit Breaker, Semaphore Bulkhead,
+  and Thread-Pool Bulkhead to the downstream calls.
+end note
+
+@enduml

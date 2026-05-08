@@ -1,0 +1,29 @@
+@startuml
+title Thread-Pool Bulkhead Saturation
+
+actor User
+participant ProductController
+participant ProductService
+participant ThreadPoolBulkhead
+participant MockDownstreamController
+
+User -> ProductController : GET /api/products
+ProductController -> ProductService : getAllProductsAsync()
+ProductService -> ThreadPoolBulkhead : submit task
+ThreadPoolBulkhead --> ProductService : task accepted or rejected
+
+alt accepted
+  ProductService -> MockDownstreamController : GET /api/products
+  MockDownstreamController --> ProductService : 200 product list
+  ProductService --> ProductController : CompletableFuture<List<ProductResponse>>
+  ProductController --> User : 200 OK
+else rejected
+  ProductService --> ProductController : fallback list with fromCache=true
+  ProductController --> User : 206 Partial Content
+end
+
+note right of ThreadPoolBulkhead
+  Overflow is handled by the bounded executor and queue.
+end note
+
+@enduml

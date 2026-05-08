@@ -1,0 +1,25 @@
+@startuml
+title Mock Mode Switching
+
+actor User
+participant MockDownstreamController
+participant ProductController
+participant ProductService
+
+User -> MockDownstreamController : POST /mock-api/mock/downstream/mode?mode=healthy
+MockDownstreamController --> User : previous/current mode snapshot
+
+User -> MockDownstreamController : POST /mock-api/mock/downstream/mode?mode=failing
+MockDownstreamController --> User : previous/current mode snapshot
+
+User -> MockDownstreamController : POST /mock-api/mock/downstream/mode?mode=slow
+MockDownstreamController --> User : previous/current mode snapshot
+
+User -> ProductController : GET /api/products/1
+ProductController -> ProductService : getProduct(1)
+ProductService -> MockDownstreamController : GET /api/products/1
+MockDownstreamController --> ProductService : response based on active mode
+ProductService --> ProductController : ProductResponse or fallback
+ProductController --> User : 200 or 206
+
+@enduml

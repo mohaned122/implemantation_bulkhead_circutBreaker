@@ -1,0 +1,19 @@
+@startuml
+title Healthy Product Request
+
+actor User
+participant ProductController
+participant ProductService
+participant ProductServiceClient
+participant MockDownstreamController
+
+User -> ProductController : GET /api/products/1
+ProductController -> ProductService : getProduct(1)
+ProductService -> ProductServiceClient : getProduct(1)
+ProductServiceClient -> MockDownstreamController : GET /api/products/1
+MockDownstreamController --> ProductServiceClient : 200 ProductResponse(fromCache=false)
+ProductServiceClient --> ProductService : ProductResponse
+ProductService --> ProductController : ProductResponse
+ProductController --> User : 200 OK
+
+@enduml

@@ -1,0 +1,26 @@
+@startuml
+title Circuit Breaker Recovery
+
+actor User
+participant ProductController
+participant ProductService
+participant CircuitBreaker
+participant MockDownstreamController
+
+User -> ProductController : POST /api/circuit-breaker/productService/state?target=HALF_OPEN
+ProductController --> User : 200 OK (state forced)
+
+User -> ProductController : GET /api/products/1
+ProductController -> ProductService : getProduct(1)
+ProductService -> CircuitBreaker : HALF_OPEN probe
+CircuitBreaker -> MockDownstreamController : GET /api/products/1
+MockDownstreamController --> CircuitBreaker : 200 ProductResponse
+CircuitBreaker --> ProductService : permit and record success
+ProductService --> ProductController : ProductResponse(fromCache=false)
+ProductController --> User : 200 OK
+
+note right of CircuitBreaker
+  Successful probes move HALF_OPEN back to CLOSED.
+end note
+
+@enduml
